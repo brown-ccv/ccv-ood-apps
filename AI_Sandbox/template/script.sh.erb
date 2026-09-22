@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+
+# Never trace commands here: the environment contains session credentials.
+set +x
+
+# OOD site config — update OOD_BASE_URL when moving to production
+OOD_BASE_URL="https://dccvood2cit.services.brown.edu"
+
+# Benchmark info
+echo "TIMING - Starting main script at: $(date)"
+
+# Check if nvidia-smi exists
+if ! command -v nvidia-smi >/dev/null 2>&1; then
+    echo "ERROR: nvidia-smi not found"
+    exit 1
+fi
+
+# Check for detected GPUs
+GPU_COUNT=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | wc -l)
+
+if [ "$GPU_COUNT" -eq 0 ]; then
+    echo "ERROR: No GPUs detected"
+    nvidia-smi
+    exit 1
+fi
+
+echo "GPUs detected: $GPU_COUNT"
+
+# Detect and Setup Cuda Devices
+if [ -n "$CUDA_VISIBLE_DEVICES" ]; then
+  export APPTAINERENV_CUDA_VISIBLE_DEVICES="$CUDA_VISIBLE_DEVICES"
+fi
+
+# Ensure We have a TMPDIR
+if [ -z "$TMPDIR" ] || [ "$TMPDIR" == "/tmp" ]; then
+  TMPDIR="$(mktemp -d)"
+  export TMPDIR
+fi
+
+# Models come from the shared Oscar store (mounted at /models).
+# All of them go in the LibreChat dropdown; the one picked in the form is first (= default).
+<%
+  chosen = context.model.to_s.strip
+  all_models = context.available_models.to_s.split(',').map(&:strip).reject(&:empty?)
+  model_list = ([chosen] + all_models).reject(&:empty?).uniq
+%>
+export OLLAMA_MODELS="<%= model_list.join(',') %>"
+export OLLAMA_MODELS_DIR="/models"
+
+# Set working directory to home directory
+cd "${HOME}"
+echo $USER
+export PORT=$LIBRE_PORT
+export OLLAMA_PORT=11434
+
+## Persist LibreChat and MongoDB data in the user's home directory so chats
+## survive across sessions. Dirs are created if they don't already exist.
+export LIBRECHAT_DATA_DIR="$HOME/.librechat/data"
+export MONGO_DATA_DIR="$HOME/.librechat/mongo"
+mkdir -p "$LIBRECHAT_DATA_DIR" "$MONGO_DATA_DIR"
+# Rebuild the LibreChat config every launch so the model list and default are current
+# (chats live in Mongo, not in this file)
+rm -f "$LIBRECHAT_DATA_DIR/librechat.yaml"
+export ADMIN_EMAIL="${USER}@brown.edu"
+export ADMIN_PASSWORD=$LIBRE_PW
+export DEFAULT_MODEL="<%= chosen %>"
+
+export DOMAIN_CLIENT="${OOD_BASE_URL}/node/${host}/${port}"
+export DOMAIN_SERVER="${OOD_BASE_URL}/node/${host}/${port}"
+export BASE_URL="${OOD_BASE_URL}/node/${host}/${port}"
+export PUBLIC_URL="/node/${host}/${port}"
+
+# Force a clean PATH inside the container so host module-loaded binaries
+# (e.g. Oscar's ollama-0.17.7) don't shadow the container's /usr/bin/ollama
+export APPTAINERENV_PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Ollama stability: only keep one model loaded at a time so switching models
+# doesn't cause GPU memory contention / hangs
+export APPTAINERENV_OLLAMA_MAX_LOADED_MODELS=1
+export APPTAINERENV_OLLAMA_NUM_PARALLEL=1
+export APPTAINERENV_OLLAMA_KEEP_ALIVE=-1
+
+apptainer run --nv --writable-tmpfs \
+  --bind "/oscar/data/shared/ollama_models:/models" \
+  --bind "$LIBRECHAT_DATA_DIR:$LIBRECHAT_DATA_DIR" \
+  --bind "$MONGO_DATA_DIR:$MONGO_DATA_DIR" \
+  "$LIBRE_IMAGE"
+

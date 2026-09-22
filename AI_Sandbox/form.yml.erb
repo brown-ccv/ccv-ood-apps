@@ -1,0 +1,165 @@
+# Batch Connect app configuration file for Ollama
+#
+
+---
+<%
+  config = {}
+  config_path = File.expand_path('config.env', __dir__)
+  if File.exist?(config_path)
+    File.read(config_path).each_line do |line|
+      line = line.strip
+      next if line.empty? || line.start_with?('#')
+      key, val = line.split('=', 2)
+      next if key.nil? || val.nil?
+      val = val.strip
+      val = val.gsub(/\A['"]|['"]\z/, '')
+      config[key.strip] = val
+    end
+  end
+
+  # Every model in the shared Oscar store (same list as list_models.sh)
+  manifests_dir = config['OLLAMA_MANIFESTS_DIR'] || '/oscar/data/shared/ollama_models/manifests'
+  models = []
+  if Dir.exist?(manifests_dir)
+    Dir.glob("#{manifests_dir}/**/*").select { |f| File.file?(f) }.each do |file|
+      parts = file.sub(manifests_dir.chomp('/') + '/', '').split('/')
+      next if parts.length < 3
+      parts = parts[1..]             # drop registry (registry.ollama.ai)
+      tag   = parts.last
+      model = parts[-2]
+      ns    = parts[0..-3].join('/')
+      models << (ns == 'library' ? "#{model}:#{tag}" : "#{ns}/#{model}:#{tag}")
+    end
+  end
+  models = models.sort.uniq
+  default_model = config['DEFAULT_MODEL'].to_s
+  models = [default_model] if models.empty? && !default_model.empty?
+%>
+cluster: "<%= config['CLUSTER'] %>"
+form:
+  - model
+  - available_models
+  - auto_accounts
+  - auto_queues
+  - gpu_partitions
+  - default_partition
+  - bc_num_hours
+  - bc_num_slots
+  - num_cpus
+  - num_mem
+  - num_gpus
+  - addargs
+  - apptainer_image
+submit: submit.yml.erb
+id: submitForm
+name : submitForm
+title: Ollama Apptainer
+attributes:
+
+  model:
+    label: Model
+    widget: select
+    cacheable: false
+    help: Model to start with. You can switch to any Oscar model inside the chat.
+    value: "<%= default_model %>"
+    options:
+<% models.each do |m| %>
+      - [ "<%= m %>", "<%= m %>" ]
+<% end %>
+
+  available_models:
+    widget: "hidden_field"
+    cacheable: false
+    value: "<%= models.join(',') %>"
+
+  auto_accounts:
+    label: Account
+    cacheable: true
+    display: true
+
+  auto_queues:
+    label: Partition
+    cacheable: true
+    display: true
+
+  gpu_partitions:
+    widget: "hidden_field"
+    cacheable: false
+    # Optional: comma-separated GPU partitions for filtering in form.js
+    # Example: "gpu,gpu-he,*-gcondo"
+    value: <%= config['GPU_PARTITIONS'] || ENV['GPU_PARTITIONS'] %>
+
+  default_partition:
+    widget: "hidden_field"
+    cacheable: false
+    # Optional: preferred default partition for form.js
+    # Example: "gpu"
+    value: <%= config['DEFAULT_PARTITION'] || ENV['DEFAULT_PARTITION'] %>
+
+  bc_num_hours:
+    label: Walltime (Hours)
+    help: |
+      - Number of hours to allocate
+      - Exceeding walltime will automaticaly stop this job.
+    cacheable: false
+    widget: number_field
+    max: 168
+    min: 1
+    step: 1
+    value: 4
+
+  bc_num_slots: 1
+
+  num_cpus:
+    label: CPU Cores
+    help: Number of CPU cores
+    cacheable: false
+    widget: number_field
+    max: 128
+    min: 1
+    step: 1
+    value: 8
+    display: true
+
+  num_mem:
+    label: Memory (GB/Gigabytes)
+    help: Total memory is available to all assigned threads!
+    cacheable: false
+    widget: number_field
+    max: 2000
+    min: 1
+    step: 1
+    value: 32
+    display: true
+
+  num_gpus:
+    label: "GPUs"
+    help: "Number of GPU or CUDA devices."
+    cacheable: false
+    widget: number_field
+    max: 8
+    min: 0
+    step: 1
+    value: 1
+    display: true
+
+  addargs:
+    widget: "text_field"
+    cacheable: false
+    label: "Additional Slurm arguments"
+    help: "Any additional Slurm parameters e.g. `-w gpu3106`"
+
+  apptainer_image:  
+    widget: "path_selector"
+    popup_title: "Select Apptainer Image File"
+    help: |
+      Select an Apptainer Image (.sif/.simg) that includes Ollama, LibreChat, etc.
+    cacheable: false
+    directory: '/oscar/rt/9.6/ood_system/librechat-apptainer/'
+    value: '/oscar/rt/9.6/ood_system/librechat-apptainer/librechat.sif'
+    favorites: 
+      - "/oscar/rt/9.6/ood_system/librechat-apptainer"
+      - "/oscar/data/shared/containers"
+      - <%= "/oscar/home/#{ENV['USER']}" %>
+      - <%= "/oscar/scratch/#{ENV['USER']}" %>
+
